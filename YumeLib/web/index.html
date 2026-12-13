@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>米露莉安的认知星系 ✨</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="d3.min.js"></script>
+  <script src="force-graph.min.js"></script>
+</head>
+<body>
+
+  <div id="graph-container"></div>
+
+  <!-- 左上：星轨输入 -->
+  <div id="input-panel" class="glass-panel">
+    <h2>星轨输入 🪄</h2>
+    <p class="desc">起点 -&gt; 终点，动作与权重作为连线属性。</p>
+
+    <div class="form-group">
+      <label>起点 (Label)</label>
+      <input type="text" id="src-node" placeholder="例如: 闭包">
+    </div>
+    <div class="form-group">
+      <label>起点类型 (可自由输入)</label>
+      <input type="text" id="src-type" list="node-type-datalist" placeholder="默认: CONCEPT">
+    </div>
+
+    <div class="form-group">
+      <label>终点 (可留空仅建孤立星辰)</label>
+      <input type="text" id="tgt-node" placeholder="例如: 装饰器">
+    </div>
+    <div class="form-group">
+      <label>终点类型 (可自由输入)</label>
+      <input type="text" id="tgt-type" list="node-type-datalist" placeholder="默认: CONCEPT">
+    </div>
+
+    <!-- 动态节点类型历史联想 -->
+    <datalist id="node-type-datalist"></datalist>
+
+    <div class="form-group">
+      <label>动作 / 关系标签 (Action)</label>
+      <input type="text" id="action-input" placeholder="例如: 支撑 / 演化 / 依赖">
+    </div>
+
+    <div class="form-group">
+      <label>权重 (0 ~ 1) <span class="val" id="weight-display">0.50</span></label>
+      <input type="range" id="weight-slider" min="0" max="1" step="0.05" value="0.5" oninput="onWeightSlideChange(this.value)">
+      <input type="text" id="weight-input" value="0.50" oninput="onWeightNumberChange(this.value)">
+    </div>
+
+    <button onclick="submitData()">刻入外部数据库 ✨</button>
+    <div id="status-msg"></div>
+  </div>
+
+  <!-- 右上：重力罗盘 -->
+  <div id="physics-panel" class="glass-panel">
+    <h2>重力罗盘 ⚙</h2>
+    <div class="form-group">
+      <label>节点排斥力: <span class="val" id="val-charge">-300</span></label>
+      <input type="range" id="slider-charge" min="-1000" max="-30" step="10" value="-300" oninput="updatePhysics()">
+    </div>
+    <div class="form-group">
+      <label>中心引力: <span class="val" id="val-center">0.10</span></label>
+      <input type="range" id="slider-center" min="0" max="0.5" step="0.01" value="0.10" oninput="updatePhysics()">
+    </div>
+    <div class="form-group">
+      <label>弹簧尺度: <span class="val" id="val-distance">120</span></label>
+      <input type="range" id="slider-distance" min="30" max="300" step="5" value="120" oninput="updatePhysics()">
+    </div>
+    <div class="form-group">
+      <label>阻尼感: <span class="val" id="val-decay">0.25</span></label>
+      <input type="range" id="slider-decay" min="0.05" max="0.8" step="0.01" value="0.25" oninput="updatePhysics()">
+    </div>
+    <button class="btn-secondary" onclick="resetDefaultPhysics()">↺ 恢复经典物理参数</button>
+  </div>
+
+  <!-- 右下：图层滤镜 (仅保留动态节点类型筛选) -->
+  <div id="layer-panel" class="glass-panel">
+    <h2>图层滤镜 🎛</h2>
+    <p class="desc">勾选显示哪些自定义类型的星辰。</p>
+    <div style="display:flex; gap:6px;">
+      <button class="btn-secondary" style="flex:1;" onclick="toggleAllFilters(true)">✓ 全选</button>
+      <button class="btn-secondary" style="flex:1;" onclick="toggleAllFilters(false)">✗ 全不选</button>
+    </div>
+    <div id="node-filters"></div>
+  </div>
+
+  <!-- 节点详情弹窗 -->
+  <div id="attr-panel" class="glass-panel" style="display:none;">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <h2>节点详情 🔍</h2>
+      <button class="btn-secondary" onclick="closeAttrPanel()">✕</button>
+    </div>
+    <div id="attr-meta"></div>
+    <pre id="attr-content"></pre>
+  </div>
+
+  <!-- 右键上下文菜单 -->
+  <div id="context-menu">
+    <div id="menu-node-info" class="menu-item menu-item-info" onclick="showNodeAttrs()">查看详情 🔍</div>
+    <div id="menu-node-color" class="menu-item menu-item-color" onclick="openColorPicker()">改变星辰颜色 🎨</div>
+    <div id="menu-node-delete" class="menu-item" onclick="confirmDeleteNode()">抹除此星辰 ✕</div>
+
+    <div id="menu-edge-edit" class="menu-item menu-item-edge" onclick="openEdgeEditor()">编辑连线属性 ⚖</div>
+    <div id="menu-edge-reverse" class="menu-item menu-item-edge" onclick="reverseSelectedEdge()">反转连线方向 🔁</div>
+    <div id="menu-edge-delete" class="menu-item" onclick="confirmDeleteEdge()">断开此连线 ✂</div>
+  </div>
+
+  <!-- 隐藏的取色器 -->
+  <input type="color" id="node-color-picker" style="display:none;">
+
+  <!-- 连线属性编辑弹窗 (已去掉边类型，只留动作标签与权重) -->
+  <div id="edge-editor" class="glass-panel" style="display:none; width:240px; z-index:1001;">
+    <h2>编辑连线 ⚖</h2>
+    <div class="form-group">
+      <label>动作 / 关系标签 (Action)</label>
+      <input type="text" id="edge-action-input">
+    </div>
+    <div class="form-group">
+      <label>连线权重: <span class="val" id="edge-weight-val">0.00</span></label>
+      <input type="range" id="edge-weight-range" min="0" max="1" step="0.05" oninput="onEdgeWeightSlider(this.value)">
+    </div>
+    <div style="display:flex; gap:8px;">
+      <button class="btn-secondary" style="flex:1;" onclick="closeEdgeEditor()">取消</button>
+      <button style="flex:1;" onclick="saveEdge()">保存</button>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

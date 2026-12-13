@@ -1,0 +1,20 @@
+# 打包与构建缓存（刚才生成的 yumeko_corelib.egg-info 就靠它拦住！）
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Python 运行时缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 测试生成的图谱数据库（防止隐私或脏数据传上云端）
+*.db
+*.sqlite3
+
+# 虚拟环境与编辑器配置
+.venv/
+venv/
+.vscode/
+.idea/
