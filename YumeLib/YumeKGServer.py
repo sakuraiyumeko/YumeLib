@@ -1,24 +1,26 @@
 """
-🌟 YumeLib.YumeKGServer - FastAPI 服务器模块 (v1.2.0 通用自定义类型版)
-支持 REST API + WebSocket 实时广播 + 跨进程 WAL 文件哨兵 + 自动托管 web/ 前端。
+🌟 YumeLib.YumeKGServer - FastAPI Server Module (v1.3.0)
+Decoupled galaxy viewer server: supports runtime .db hot-swapping, REST API, and WebSocket live sync.
 """
 
 import asyncio
 from contextlib import asynccontextmanager
+from importlib.resources import files
 import os
 from pathlib import Path
+import shutil
 from typing import Optional, Set
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from importlib.resources import files
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from YumeLib import YumeKG
+from YumeLib.YumeI18n import t
 
 # ===========================
-# WebSocket 广播中枢
+# WebSocket Broadcast Hub
 # ===========================
 
 active_connections: Set[WebSocket] = set()
@@ -36,23 +38,19 @@ async def _broadcast_reload():
 
 
 def _schedule_broadcast():
-    """同进程内数据变更回调：把广播投递到事件循环。"""
     if main_loop and main_loop.is_running() and active_connections:
         asyncio.run_coroutine_threadsafe(_broadcast_reload(), main_loop)
 
 
-def _get_db_signature(db_path: Path) -> tuple[float, float]:
-    """同时监控主库文件与 WAL 日志文件的修改时间。"""
+def _get_db_signature(db_path: Path) -> tuple[str, float, float]:
     wal_path = Path(f"{db_path}-wal")
     m_main = os.path.getmtime(db_path) if db_path.exists() else 0.0
     m_wal = os.path.getmtime(wal_path) if wal_path.exists() else 0.0
-    return (m_main, m_wal)
+    return (str(db_path), m_main, m_wal)
 
 
 async def _db_file_sentinel():
-    """跨进程兜底：DB / WAL 文件 mtime 变化 → 广播。"""
-    db_path = Path(YumeKG._get_db_path())
-    last_sig = _get_db_signature(db_path)
+    last_sig = _get_db_signature(Path(YumeKG._get_db_path()))
 
     while True:
         try:
@@ -70,7 +68,7 @@ async def _db_file_sentinel():
 
 
 # ===========================
-# FastAPI 生命周期与实例
+# FastAPI Lifespan & App
 # ===========================
 
 @asynccontextmanager
@@ -91,9 +89,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="米露莉安的认知星系接口",
-    version="1.2.0",
-    description="支持自定义节点类型、动作标签与连线反转的知识图谱服务",
+    title="Yumeko's Knowledge Galaxy API",
+    version="1.3.0",
+    description="Decoupled, real-time knowledge graph engine powering Yumeko's interactive Knowledge Galaxy—featuring runtime .db hot-swapping, custom node types, directed edge actions, and WebSocket live sync.",
     lifespan=lifespan,
 )
 
@@ -107,31 +105,35 @@ app.add_middleware(
 
 
 # ===========================
-# 输入验证模型
+# Request Schemas
 # ===========================
 
 class KnowledgeInput(BaseModel):
-    source: str = Field(..., description="源节点标签")
-    target: Optional[str] = Field(None, description="目标节点标签")
-    action: Optional[str] = Field("NONE", description="连线动作/关系标签")
-    weight: float = Field(0.0, ge=0, le=10, description="关联度权重")
-    source_type: Optional[str] = Field("CONCEPT", description="源节点自定义类型")
-    target_type: Optional[str] = Field("CONCEPT", description="目标节点自定义类型")
-    color: Optional[str] = Field(None, description="源节点颜色，如 #RRGGBB")
-    target_color: Optional[str] = Field(None, description="目标节点颜色")
+    source: str = Field(..., description="Source node label")
+    target: Optional[str] = Field(None, description="Target node label")
+    action: Optional[str] = Field("NONE", description="Directed edge action or relation label")
+    weight: float = Field(0.0, ge=0, le=10, description="Association weight (0-10)")
+    source_type: Optional[str] = Field("CONCEPT", description="Custom type of the source node")
+    target_type: Optional[str] = Field("CONCEPT", description="Custom type of the target node")
+    color: Optional[str] = Field(None, description="Source node hex color, e.g., #RRGGBB")
+    target_color: Optional[str] = Field(None, description="Target node hex color, e.g., #RRGGBB")
 
 
 class ColorInput(BaseModel):
-    color: str = Field(..., description="节点颜色，如 #RRGGBB")
+    color: str = Field(..., description="Node hex color, e.g., #RRGGBB")
 
 
 class EdgeUpdateInput(BaseModel):
-    weight: Optional[float] = Field(None, ge=0, le=10, description="新权重")
-    action: Optional[str] = Field(None, description="新动作/关系标签")
+    weight: Optional[float] = Field(None, ge=0, le=10, description="Updated association weight (0-10)")
+    action: Optional[str] = Field(None, description="Updated edge action or relation label")
+
+
+class DbSwitchInput(BaseModel):
+    db_path: str = Field(..., description="Local file path to an existing SQLite .db file")
 
 
 # ===========================
-# WebSocket
+# WebSocket Endpoint
 # ===========================
 
 @app.websocket("/ws")
@@ -148,7 +150,64 @@ async def websocket_endpoint(websocket: WebSocket):
 
 
 # ===========================
-# API 路由
+# Database Hot-Swap API (Front-end Import)
+# ===========================
+
+@app.get("/api/db/info")
+async def api_db_info():
+    current = Path(YumeKG._get_db_path())
+    return {
+        "name": current.name,
+        "path": str(current.resolve()),
+        "exists": current.exists(),
+    }
+
+
+@app.post("/api/db/upload")
+async def api_db_upload(file: UploadFile = File(...)):
+    """Import a .db file uploaded from the browser and switch active galaxy immediately."""
+    if not file.filename or not file.filename.lower().endswith((".db", ".sqlite", ".sqlite3")):
+        raise HTTPException(status_code=400, detail="Please select a valid SQLite database (.db / .sqlite)")
+
+    import_dir = Path.cwd() / ".yumekg_imported"
+    import_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(file.filename).name
+    target_path = import_dir / safe_name
+
+    with open(target_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
+    YumeKG.set_db_path(target_path)
+    YumeKG.init_db()
+    _schedule_broadcast()
+    return {
+        "status": "success",
+        "name": safe_name,
+        "path": str(target_path.resolve()),
+        "message": f"Galaxy loaded: {safe_name} 🌌",
+    }
+
+
+@app.post("/api/db/switch")
+async def api_db_switch(data: DbSwitchInput):
+    """Switch active galaxy directly to a local .db path."""
+    target = Path(data.db_path).expanduser()
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Database file not found: {target}")
+
+    YumeKG.set_db_path(target)
+    YumeKG.init_db()
+    _schedule_broadcast()
+    return {
+        "status": "success",
+        "name": target.name,
+        "path": str(target.resolve()),
+        "message": f"Switched to galaxy: {target.name} 🌌",
+    }
+
+
+# ===========================
+# Graph REST API Routes
 # ===========================
 
 @app.post("/api/input")
@@ -164,7 +223,7 @@ async def api_input(data: KnowledgeInput):
             target_type=data.target_type,
             action=data.action,
         )
-        return {"status": "success", "message": f"星辰已归位：{result['source']} ✨"}
+        return {"status": "success", "message": t("star_aligned", source=result["source"])}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -172,7 +231,7 @@ async def api_input(data: KnowledgeInput):
 @app.post("/api/batch_input")
 async def api_batch_input(items: list[KnowledgeInput]):
     count = YumeKG.batch_add_knowledge([item.model_dump() for item in items])
-    return {"status": "success", "message": f"成功归位 {count} 颗星辰 ✨"}
+    return {"status": "success", "message": t("stars_aligned_batch", count=count)}
 
 
 @app.get("/api/graph")
@@ -189,24 +248,24 @@ async def api_edges():
 async def api_delete_node(node_id: int):
     success = YumeKG.delete_node(node_id)
     if not success:
-        raise HTTPException(status_code=404, detail="星辰不存在")
-    return {"status": "success", "message": "星辰已抹除"}
+        raise HTTPException(status_code=404, detail=t("star_404"))
+    return {"status": "success", "message": t("star_erased")}
 
 
 @app.patch("/api/node/{node_id}/color")
 async def api_set_node_color(node_id: int, data: ColorInput):
     success = YumeKG.set_node_color(node_id, data.color)
     if not success:
-        raise HTTPException(status_code=404, detail="星辰不存在")
-    return {"status": "success", "message": "星辰颜色已改变 🎨"}
+        raise HTTPException(status_code=404, detail=t("star_404"))
+    return {"status": "success", "message": t("star_color_updated")}
 
 
 @app.patch("/api/edge/{edge_id}")
 async def api_update_edge(edge_id: int, data: EdgeUpdateInput):
     success = YumeKG.update_edge_by_id(edge_id, weight=data.weight, action=data.action)
     if not success:
-        raise HTTPException(status_code=404, detail="连线不存在")
-    return {"status": "success", "message": "连线属性已更新 ⚖️"}
+        raise HTTPException(status_code=404, detail=t("link_404"))
+    return {"status": "success", "message": t("link_updated")}
 
 
 @app.patch("/api/edge/{edge_id}/reverse")
@@ -214,8 +273,8 @@ async def api_reverse_edge(edge_id: int):
     try:
         success = YumeKG.reverse_edge_by_id(edge_id)
         if not success:
-            raise HTTPException(status_code=404, detail="连线不存在")
-        return {"status": "success", "message": "连线方向已反转 🔁"}
+            raise HTTPException(status_code=404, detail=t("link_404"))
+        return {"status": "success", "message": t("link_reversed")}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -224,12 +283,12 @@ async def api_reverse_edge(edge_id: int):
 async def api_delete_edge(edge_id: int):
     success = YumeKG.delete_edge_by_id(edge_id)
     if not success:
-        raise HTTPException(status_code=404, detail="连线不存在")
-    return {"status": "success", "message": "连线已断开 ✂️"}
+        raise HTTPException(status_code=404, detail=t("link_404"))
+    return {"status": "success", "message": t("link_severed")}
 
 
 # ===========================
-# 静态前端托管 (必须置于所有 API 路由之后)
+# Static Frontend Mount (Must be placed after all API routes)
 # ===========================
 
 WEB_DIR = Path(str(files("YumeLib") / "web"))
@@ -238,19 +297,19 @@ if WEB_DIR.is_dir():
 
 
 # ===========================
-# 启动参数
+# Entrypoint
 # ===========================
 
 def run_server(host: str = "127.0.0.1", port: int = 8000):
-    """运行服务器（方便命令行调用）。"""
+    """Run the Knowledge Galaxy server."""
     import uvicorn
     uvicorn.run(app, host=host, port=port)
 
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="启动知识图谱服务器")
-    parser.add_argument("--host", default="127.0.0.1", help="服务器地址")
-    parser.add_argument("--port", type=int, default=8000, help="服务器端口")
+    parser = argparse.ArgumentParser(description="Start the Knowledge Galaxy server")
+    parser.add_argument("--host", default="127.0.0.1", help="Host address to bind")
+    parser.add_argument("--port", type=int, default=8000, help="Port number to listen on")
     args = parser.parse_args()
     run_server(args.host, args.port)

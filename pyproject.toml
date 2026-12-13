@@ -4,7 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yumeko-corelib"
-version = "0.1.0"
+version = "1.3.0"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "python-multipart",
+]
+
+[project.scripts]
+yumekg = "YumeLib.YumeKGServer:run_server"
 
 [tool.setuptools.packages.find]
 where = ["."]
